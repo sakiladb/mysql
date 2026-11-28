@@ -89,11 +89,17 @@ Releases are **tag-driven**. There is a single long-lived branch, `master`, and 
 tag `vN.x.y` publishes that MySQL version**. The version is read from the tag name, so the tag is the
 sole source of truth for what gets built — there are **no per-version branches**.
 
-- `.github/workflows/docker-publish.yml` builds on every push / PR / tag, but **only pushes to a
-  registry on `v*.*.*` tags**. Branch pushes, PRs, and manual `workflow_dispatch` runs are build-only
-  smoke tests.
+- `.github/workflows/docker-publish.yml` builds on every push / PR / tag, but publishes only on a
+  release. There is **one release predicate, `IS_RELEASE`**: true only for a *push* of a `v*.*.*`
+  tag (`github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')`). Every publishing
+  step (registry login, image push, `latest`, cosign, attestations, README sync) is gated on it.
+  Branch pushes, PRs, and manual `workflow_dispatch` runs are build-only smoke tests, **including a
+  manual run against a tag ref**, which would otherwise let a `mysql_version` input publish a
+  different MySQL under the tag's name.
 - The **"Determine MySQL version" step** computes a *version label* that is both the published Docker
-  tag and the `mysql:<label>` base image. MySQL's own versioning is irregular, so the mapping is too:
+  tag and the `mysql:<label>` base image: on a release, always from the tag, ignoring any input; on a
+  build-only run, from the `mysql_version` input if given, else the tag (if run against one), else
+  `LATEST_VERSION`. MySQL's own versioning is irregular, so the tag-to-label mapping is too:
 
   | Git tag | Label | Base image | Resolves to | Why |
   |---------|-------|-----------|-------------|-----|
@@ -158,10 +164,25 @@ otherwise), which the build step consumes. Don't hard-code multi-arch.
 ### The `latest` tag
 
 `latest` must always point at the **newest** version. The workflow never auto-assigns it
-(`flavor: latest=false`); it emits `latest` **only when the tag's label equals the `LATEST_VERSION`
-env var** in the workflow. That env var is the one piece of state that cannot be derived from a tag
-("which version is currently newest"). Because `latest` is gated on a fixed value rather than push
-order, **tag-push order is irrelevant** and republishing an old version can never steal `latest`.
+(`flavor: latest=false`); it emits `latest` **only when a release's label equals the `LATEST_VERSION`
+env var as currently set on the default branch**. That env var is the one piece of state that cannot
+be derived from a tag ("which version is currently newest"). The version step fetches it from
+`master` at run time (`gh api …/contents/.github/workflows/docker-publish.yml?ref=<default branch>`),
+sets an `is_latest` output that the metadata step keys on, and fails the release if the value can't
+be read. (The tagged commit's own `LATEST_VERSION` still decides what branch pushes and PRs build.)
+
+It deliberately does not trust the tagged commit's own copy of `LATEST_VERSION`, which goes stale as
+soon as a newer version is released. So for any release whose tagged commit includes this workflow,
+**tag-push order and re-runs are irrelevant**: `latest` follows `master`, and republishing an older
+version can't steal it. Corollary: the `LATEST_VERSION` bump must be **on `master` before** the new
+tag is pushed (the recipe below does this), or that release won't get `latest`.
+
+The protection lives in the workflow file, and a tag push or re-run always executes the workflow
+*as of the tagged commit*. So **release tags must point at a commit that includes this workflow**
+(normally `master` HEAD). A new tag on an older commit runs that commit's old workflow, which takes
+`latest` from its own `LATEST_VERSION`, and is not protected; the same goes for a re-run of a release
+run from before this change. To republish an old version, tag from `master`, never from the old
+release's commit.
 
 ### Recipe: release a new major version (e.g. MySQL 10)
 
@@ -177,12 +198,16 @@ git tag v10.0.0 && git push origin v10.0.0
 ```
 
 That's it — no new branch, and nothing to "demote": the previous newest stops getting `latest`
-automatically, because `latest` now keys off `LATEST_VERSION`.
+automatically, because `latest` now keys off `LATEST_VERSION`. Step order matters: push the bump to
+`master` (step 1) before pushing the tag (step 3), since the release reads `LATEST_VERSION` from
+`master`.
 
 ### Recipe: republish or build any version (e.g. rebuild MySQL 5.7)
 
 No branch needed — just tag `master`. `vX.Y.0` already exists, so bump to the next **unused** patch
-(`git tag -l 'v5.7.*'` first).
+(`git tag -l 'v5.7.*'` first). The tag **must** go on `master` HEAD, not on the old release's commit:
+a tag on a commit that predates the `master` `LATEST_VERSION` lookup runs the old workflow and can
+move `latest` (see [The `latest` tag](#the-latest-tag)).
 
 ```bash
 git switch master && git pull
@@ -191,7 +216,8 @@ git tag v5.7.1 && git push origin v5.7.1     # builds & publishes `5.7`; `latest
 
 To preview an arbitrary version's build **without** publishing, run the workflow manually
 (GitHub ▸ Actions ▸ Docker ▸ Run workflow ▸ `mysql_version = 5.7`), or build locally:
-`docker build --build-arg MYSQL_VERSION=5.7 .`.
+`docker build --build-arg MYSQL_VERSION=5.7 .`. A manual run never publishes, whatever ref it is run
+against.
 
 After any release:
 

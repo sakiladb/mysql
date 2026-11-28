@@ -21,7 +21,8 @@ on:
       - '**.md'
       - '.gitignore'
       - 'LICENSE'
-  # Manual build of an arbitrary version (smoke test only, never publishes).
+  # Manual build of an arbitrary version (smoke test only, never publishes,
+  # even when run against a tag ref: see IS_RELEASE).
   workflow_dispatch:
     inputs:
       mysql_version:
@@ -40,12 +41,19 @@ env:
   REGISTRY_GHCR: ghcr.io
   # github.repository as <account>/<repo>
   IMAGE_NAME: ${{ github.repository }}
-  # login is only needed when we actually push (on tag pushes); gating it
-  # here keeps PR/branch builds green, incl. Dependabot/fork PRs that have
-  # no access to the registry secrets.
-  IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request' }}
+  # The single release predicate: true only for a *push* of a release tag.
+  # Everything that publishes (registry login, image push, `latest`, signing,
+  # attestations, README sync) is gated on it. Requiring the push event matters:
+  # workflow_dispatch can be run against a tag ref, and with a `mysql_version`
+  # input that would otherwise publish a different MySQL under the tag's name.
+  # Manual runs, branch pushes and PRs (incl. Dependabot/fork PRs with no
+  # registry secrets) are always build-only.
+  IS_RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
   # The newest MySQL version label: the single source of truth for which release
-  # gets the `latest` tag. Bump this when releasing a new newest version.
+  # gets the `latest` tag, and what branch pushes / PRs build. Bump this when
+  # releasing a new newest version. For the `latest` decision a release reads
+  # this value from the default branch at run time, not from the tagged commit
+  # (see the "Determine MySQL version" step).
   LATEST_VERSION: "9"
 
 
@@ -75,18 +83,29 @@ jobs:
       #   - tag push (v8.0.1)         -> the tag's label (8)
       #   - manual run with an input  -> that input
       #   - branch push / PR          -> LATEST_VERSION (build the newest)
+      # A release (IS_RELEASE) always takes the version from its tag, so the git
+      # tag is the single source of truth for a release's version; the manual
+      # input only applies to build-only runs.
       # MySQL's own versioning is irregular: 5.6/5.7 used the minor as the de-facto
       # major (so we keep `5.6`/`5.7`), while 8.0+ adopted real major versions
       # (so `8`, later `9`, track the newest minor of that series via `mysql:8`).
       # The label drives the build-arg, the published tag, and the platform set.
+      #
+      # `latest` goes to a release only if its label equals LATEST_VERSION *as
+      # currently set on the default branch*. Reading it from the tagged commit
+      # would let a re-run of an older release (whose workflow still names itself
+      # as newest) move `latest` backwards. Fails closed if it can't be read.
       - name: Determine MySQL version
         id: myver
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ github.event.inputs.mysql_version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$INPUT_VERSION" ]; then
+          set -euo pipefail
+          if [ "$IS_RELEASE" != "true" ] && [ -n "$INPUT_VERSION" ]; then
             label="$INPUT_VERSION"
           elif [ "$REF_TYPE" = "tag" ]; then
             ver="${REF_NAME#v}"          # v8.0.1 -> 8.0.1 ; v5.6.1 -> 5.6.1
@@ -110,15 +129,32 @@ jobs:
             5.6|5.7) platforms="linux/amd64" ;;
             *)       platforms="linux/amd64,linux/arm64" ;;
           esac
-          echo "label=${label}" >> "$GITHUB_OUTPUT"
-          echo "platforms=${platforms}" >> "$GITHUB_OUTPUT"
-          echo "Building MySQL version: ${label} (platforms: ${platforms})"
+          is_latest=false
+          if [ "$IS_RELEASE" = "true" ]; then
+            # The label is `N` or `N.N` (e.g. 9, 5.7); anything else reads as empty.
+            # `|| true`: a failed fetch falls through to the explicit error below.
+            current_latest="$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/docker-publish.yml?ref=${DEFAULT_BRANCH}" \
+              -H "Accept: application/vnd.github.raw" \
+              | sed -n 's/^  LATEST_VERSION: *"\([0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\)".*$/\1/p' || true)"
+            if [ -z "$current_latest" ]; then
+              echo "::error::could not read LATEST_VERSION from ${DEFAULT_BRANCH}"
+              exit 1
+            fi
+            echo "Newest MySQL version per ${DEFAULT_BRANCH}: ${current_latest}"
+            if [ "$label" = "$current_latest" ]; then is_latest=true; fi
+          fi
+          {
+            echo "label=${label}"
+            echo "platforms=${platforms}"
+            echo "is_latest=${is_latest}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Building MySQL version: ${label} (platforms: ${platforms}, release: ${IS_RELEASE}, latest: ${is_latest})"
 
-      # Install the cosign tool except on PR
+      # Install the cosign tool (releases only)
       # https://github.com/sigstore/cosign-installer
       # Pinned to v3 (cosign v2.x) so we get the current Sigstore TUF root.
       - name: Install cosign
-        if: ${{ startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request' }}
+        if: ${{ env.IS_RELEASE == 'true' }}
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
 
       - name: Set up QEMU
@@ -167,8 +203,8 @@ jobs:
             type=ref,event=branch
             type=ref,event=pr
             type=raw,value=${{ steps.myver.outputs.label }},enable=${{ github.ref_type == 'tag' }}
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && steps.myver.outputs.label == env.LATEST_VERSION }}
-      # Build and push Docker image with Buildx (don't push on PR)
+            type=raw,value=latest,enable=${{ steps.myver.outputs.is_latest == 'true' }}
+      # Build and push Docker image with Buildx (push on releases only)
       # https://github.com/docker/build-push-action
       - name: Build and push Docker image
         id: build-and-push
@@ -177,7 +213,7 @@ jobs:
           context: .
           build-args: |
             MYSQL_VERSION=${{ steps.myver.outputs.label }}
-          push: ${{ startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request' }}
+          push: ${{ env.IS_RELEASE == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           platforms: ${{ steps.myver.outputs.platforms }}
@@ -185,10 +221,10 @@ jobs:
           cache-to: type=gha,mode=max
 
 
-      # Sign the resulting Docker image digest except on PRs.
+      # Sign the resulting Docker image digest (releases only).
       # https://github.com/sigstore/cosign
       - name: Sign the published Docker image
-        if: ${{ startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request' }}
+        if: ${{ env.IS_RELEASE == 'true' }}
         # cosign v2 keyless signing uses the GHA OIDC token automatically
         # (no COSIGN_EXPERIMENTAL needed). --yes skips v2's interactive
         # confirmation prompt, which would otherwise hang in CI.
