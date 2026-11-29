@@ -1,0 +1,48 @@
+name: Docker Hub description
+
+# Sync README.md to the Docker Hub repository's full description whenever it
+# changes on master. The Docker workflow also syncs it, but only on a release
+# (and skips docs-only pushes), so without this a README fix would not reach
+# Docker Hub until the next release tag.
+#
+# Publishes only the description: no image is built, pushed or retagged.
+on:
+  push:
+    branches: [ "master" ]
+    paths:
+      - 'README.md'
+      - '.github/workflows/dockerhub-description.yml'
+  # Manual re-sync. Only does anything when run from the default branch (see
+  # the job's `if`).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The newest README wins: a superseded in-progress run is cancelled.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    # Default branch only, so a manual run on another branch can't publish that
+    # branch's README.
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # Same action, pin and inputs as the release-time step in
+      # docker-publish.yml. The curated short description is left untouched (no
+      # short-description input). Unlike that step this one is not
+      # continue-on-error: the sync is this workflow's only job, so a failure
+      # (e.g. DOCKER_PASSWORD is a PAT lacking description-write scope) should
+      # show as a failed run.
+      - name: Sync README to Docker Hub description
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa  # v5.0.0
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+          repository: ${{ github.repository }}
