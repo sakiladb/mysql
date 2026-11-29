@@ -330,6 +330,8 @@ jobs:
       # continue-on-error: a description-API failure (e.g. DOCKER_PASSWORD is a
       # PAT lacking description-write scope) must never fail a release that has
       # already pushed the image; check the first release's logs to confirm sync.
+      # README changes on master between releases are synced by
+      # dockerhub-description.yml.
       - name: Sync README to Docker Hub description
         if: ${{ env.IS_RELEASE == 'true' }}
         continue-on-error: true
