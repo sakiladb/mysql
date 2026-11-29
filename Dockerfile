@@ -17,6 +17,9 @@ ENV MYSQL_PASSWORD=p_ssW0rd
 COPY ./1-sakila-schema.sql /docker-entrypoint-initdb.d/step_1.sql
 COPY ./2-sakila-data.sql /docker-entrypoint-initdb.d/step_2.sql
 COPY ./3-sakila-complete.sql /docker-entrypoint-initdb.d/step_3.sql
+# Sourced by the entrypoint after the SQL files: fails the build unless the
+# loaded database is 16 tables + 7 views, actor = 200, film_text = 1000.
+COPY ./4-sakila-assert.sh /docker-entrypoint-initdb.d/step_4.sh
 
 # Neuter the entrypoint's `exec "$@"` so it initializes the database into
 # /var/lib/mysql and then exits, instead of staying up as a server.
@@ -25,7 +28,12 @@ COPY ./3-sakila-complete.sql /docker-entrypoint-initdb.d/step_3.sql
 RUN ["sed", "-i", "s/exec \"$@\"/echo \"skipping...\"/", "/usr/local/bin/docker-entrypoint.sh"]
 
 USER mysql
-RUN ["/usr/local/bin/docker-entrypoint.sh", "mysqld"]
+# Initialize, load and assert. The entrypoint runs under `set -eo pipefail`, so
+# a failing SQL file or a failed assertion (step_4.sh) fails this step. The
+# marker test catches the remaining case: an entrypoint that exits 0 without
+# ever running the init files (and so the assertion).
+RUN /usr/local/bin/docker-entrypoint.sh mysqld \
+    && { [ -f /tmp/sakila-verified ] || { echo "ERROR: sakila assertion did not run" >&2; exit 1; }; }
 
 FROM mysql:${MYSQL_VERSION}
 ENV MYSQL_ROOT_PASSWORD=p_ssW0rd
