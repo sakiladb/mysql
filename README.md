@@ -125,10 +125,10 @@ Each MySQL version is published as its own image tag. `latest` tracks the newest
 
 | MySQL     | sakiladb Release | Architecture     | Docker Hub                    | GitHub Container Registry             |
 |-----------|------------------|------------------|-------------------------------|---------------------------------------|
-| 9 (9.7.x) | `v9.0.5`         | `amd64`, `arm64` | [`sakiladb/mysql:9`](https://hub.docker.com/r/sakiladb/mysql), [`:latest`](https://hub.docker.com/r/sakiladb/mysql) | [`ghcr.io/sakiladb/mysql:9`](https://github.com/sakiladb/mysql/pkgs/container/mysql), [`:latest`](https://github.com/sakiladb/mysql/pkgs/container/mysql) |
-| 8 (8.4.x) | `v8.0.6`         | `amd64`, `arm64` | [`sakiladb/mysql:8`](https://hub.docker.com/r/sakiladb/mysql)            | [`ghcr.io/sakiladb/mysql:8`](https://github.com/sakiladb/mysql/pkgs/container/mysql)            |
-| 5.7       | `v5.7.6`         | `amd64`          | [`sakiladb/mysql:5.7`](https://hub.docker.com/r/sakiladb/mysql)          | [`ghcr.io/sakiladb/mysql:5.7`](https://github.com/sakiladb/mysql/pkgs/container/mysql)          |
-| 5.6       | `v5.6.6`         | `amd64`          | [`sakiladb/mysql:5.6`](https://hub.docker.com/r/sakiladb/mysql)          | [`ghcr.io/sakiladb/mysql:5.6`](https://github.com/sakiladb/mysql/pkgs/container/mysql)          |
+| 9 (9.7.x) | `v9.0.7`         | `amd64`, `arm64` | [`sakiladb/mysql:9`](https://hub.docker.com/r/sakiladb/mysql), [`:latest`](https://hub.docker.com/r/sakiladb/mysql) | [`ghcr.io/sakiladb/mysql:9`](https://github.com/sakiladb/mysql/pkgs/container/mysql), [`:latest`](https://github.com/sakiladb/mysql/pkgs/container/mysql) |
+| 8 (8.4.x) | `v8.0.7`         | `amd64`, `arm64` | [`sakiladb/mysql:8`](https://hub.docker.com/r/sakiladb/mysql)            | [`ghcr.io/sakiladb/mysql:8`](https://github.com/sakiladb/mysql/pkgs/container/mysql)            |
+| 5.7       | `v5.7.7`         | `amd64`          | [`sakiladb/mysql:5.7`](https://hub.docker.com/r/sakiladb/mysql)          | [`ghcr.io/sakiladb/mysql:5.7`](https://github.com/sakiladb/mysql/pkgs/container/mysql)          |
+| 5.6       | `v5.6.7`         | `amd64`          | [`sakiladb/mysql:5.6`](https://hub.docker.com/r/sakiladb/mysql)          | [`ghcr.io/sakiladb/mysql:5.6`](https://github.com/sakiladb/mysql/pkgs/container/mysql)          |
 
 The tags `9` and `8` follow MySQL's modern major-version scheme: `9` tracks the **9.7 LTS** (the newest
 LTS, which supersedes 8.4) and `8` tracks the **8.4 LTS**; `5.6` and `5.7` keep MySQL's legacy
@@ -154,6 +154,17 @@ version — the version is derived from the tag, so there are no per-version bra
 [CLAUDE.md](./CLAUDE.md) for the full, repeatable procedure.
 
 ## Changelog
+
+### 2026-11-29
+
+- **Clean shutdown on `docker stop`** (`v9.0.7`, `v8.0.7`, `v5.7.7`, `v5.6.7`): `docker stop` and
+  `Ctrl+C` now always shut MySQL down in an orderly way and the container exits `0`, including a
+  stop that arrives while the server is still starting (it is held until the server is ready, so it
+  can take 2 to 3 seconds). The container exits with `mysqld`'s own status, so a crashed server is
+  no longer reported as `0`. (See [#15](https://github.com/sakiladb/mysql/pull/15).)
+- **The image build now checks the dataset**: a build fails unless the baked database has exactly
+  16 tables and 7 views, with 200 rows in `actor` and 1000 in `film_text`. The Sakila dataset and
+  schema are unchanged. Republished all versions.
 
 ### 2026-06-30
 
