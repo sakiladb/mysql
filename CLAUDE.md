@@ -50,20 +50,30 @@ this is where they get it from.
 no initialization cost at container start. The base-image version is parameterized by an
 `ARG MYSQL_VERSION` (default = newest), which the release workflow sets per build:
 
-1. **`builder` stage** — `FROM mysql:${MYSQL_VERSION}`, copies the three SQL files into
-   `/docker-entrypoint-initdb.d/`, neuters the entrypoint's `exec "$@"` (so the server doesn't stay
-   running), then runs the entrypoint once to initialize the database into `/var/lib/mysql`.
+1. **`builder` stage** — `FROM mysql:${MYSQL_VERSION}`, copies the three SQL files and the assert
+   script into `/docker-entrypoint-initdb.d/`, neuters the entrypoint's `exec "$@"` (so the server
+   doesn't stay running), then runs the entrypoint once to initialize the database into
+   `/var/lib/mysql`.
 2. **final stage** — `FROM mysql:${MYSQL_VERSION}` again, copies the populated `/var/lib/mysql` from
    the builder stage. The published image ships with Sakila already loaded.
 
-The three init SQL files run in order (the stock MySQL entrypoint runs `/docker-entrypoint-initdb.d/`
-as root, then creates the `sakila` user/db from the `MYSQL_*` env):
+The init files run in order (the stock MySQL entrypoint creates the `sakila` user/db from the
+`MYSQL_*` env, then runs `/docker-entrypoint-initdb.d/` as root):
 
 | File | Role |
 |------|------|
 | `1-sakila-schema.sql` | Schema: tables (incl. `film_text` + its triggers), views, indexes. |
 | `2-sakila-data.sql` | Data (multi-row `INSERT` statements). |
 | `3-sakila-complete.sql` | Grant `ALL PRIVILEGES` to `sakila`; log the completion message. |
+| `4-sakila-assert.sh` | Build-time assertion (see below). Sourced by the entrypoint, so keep it non-executable. |
+
+**The build asserts the contract.** `4-sakila-assert.sh` runs after the load, against the build-time
+server, and fails the build unless `sakila` has exactly **16 tables + 7 views**, `actor` has 200
+rows and `film_text` has 1000 (which also proves the triggers fired). It runs inside the builder
+stage, so once per platform and per version, before anything is copied into the final image. The
+entrypoint runs under `set -eo pipefail`, so a failing SQL file fails the build too; the `RUN` also
+tests for a marker the script leaves (`/tmp/sakila-verified`), so an entrypoint that exits 0 without
+running the init files can't pass. Don't add `|| true` or `--force` anywhere on this path.
 
 > **Entrypoint quirk:** the final stage overrides the entrypoint with `signal-listener.sh`, a wrapper
 > that traps `SIGINT`/`SIGTERM` and forwards them to `mysqld` (so `Ctrl+C` / `docker stop` shut down
