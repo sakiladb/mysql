@@ -75,10 +75,14 @@ entrypoint runs under `set -eo pipefail`, so a failing SQL file fails the build 
 tests for a marker the script leaves (`/tmp/sakila-verified`), so an entrypoint that exits 0 without
 running the init files can't pass. Don't add `|| true` or `--force` anywhere on this path.
 
-> **Entrypoint quirk:** the final stage overrides the entrypoint with `signal-listener.sh`, a wrapper
-> that traps `SIGINT`/`SIGTERM` and forwards them to `mysqld` (so `Ctrl+C` / `docker stop` shut down
-> cleanly). It still launches the stock `docker-entrypoint.sh mysqld`, so MySQL starts normally
-> against the pre-baked data dir. This is MySQL-specific and has no Postgres analogue.
+> **Entrypoint quirk:** the final stage overrides the entrypoint with `signal-listener.sh`, a
+> wrapper that traps `SIGINT`/`SIGTERM` and forwards them to `mysqld` as `SIGTERM` (so `Ctrl+C` /
+> `docker stop` shut down cleanly and the container exits `0`). A stop that arrives while the server
+> is still starting is held until `mysqladmin ping` answers (a `SIGTERM` during startup kills
+> `mysqld` before it can shut down in an orderly way), and the wrapper exits with `mysqld`'s own
+> exit status, so a crash is never reported as `0`. It still launches the stock
+> `docker-entrypoint.sh mysqld`, so MySQL starts normally against the pre-baked data dir. This is
+> MySQL-specific and has no Postgres analogue.
 
 ### Readiness (HEALTHCHECK)
 
