@@ -73,7 +73,6 @@ jobs:
       id-token: write
       # Lets the attest-build-provenance / attest steps write attestations.
       attestations: write
-
     # Handed to the `release` job, which creates the GitHub Release.
     outputs:
       is_release: ${{ env.IS_RELEASE }}
@@ -81,6 +80,7 @@ jobs:
       db_version: ${{ steps.myver.outputs.label }}
       tags: ${{ steps.meta.outputs.tags }}
       digest: ${{ steps.build-and-push.outputs.digest }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
