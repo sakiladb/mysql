@@ -73,6 +73,13 @@ jobs:
       id-token: write
       # Lets the attest-build-provenance / attest steps write attestations.
       attestations: write
+    # Handed to the `release` job, which creates the GitHub Release.
+    outputs:
+      is_release: ${{ env.IS_RELEASE }}
+      is_latest: ${{ steps.myver.outputs.is_latest }}
+      db_version: ${{ steps.myver.outputs.label }}
+      tags: ${{ steps.meta.outputs.tags }}
+      digest: ${{ steps.build-and-push.outputs.digest }}
 
     steps:
       - name: Checkout repository
@@ -340,3 +347,66 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
           repository: ${{ github.repository }}
+
+  # Create (or, on a re-run, update) the GitHub Release for the tag just
+  # published. A separate job so that only it holds `contents: write`, and so
+  # that a failure here turns the run red without stopping or undoing the image
+  # publish (the build job has already finished). Runs only on a release, and
+  # only after the build job succeeded.
+  #
+  # The "Latest" badge follows the image's `latest` tag: is_latest from the
+  # "Determine MySQL version" step. Every other release passes --latest=false,
+  # so a release of an older version can't take "Latest" from the newest.
+  release:
+    needs: build
+    if: ${{ needs.build.outputs.is_release == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IS_LATEST: ${{ needs.build.outputs.is_latest }}
+          DB_VERSION: ${{ needs.build.outputs.db_version }}
+          TAGS: ${{ needs.build.outputs.tags }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DIGEST" ] || [ -z "$TAGS" ] || [ -z "$DB_VERSION" ]; then
+            echo "::error::missing build output (digest='$DIGEST', db_version='$DB_VERSION', tags='$TAGS')"
+            exit 1
+          fi
+          if [ "$IS_LATEST" = "true" ]; then latest=true; else latest=false; fi
+
+          title="${TAG} (MySQL ${DB_VERSION})"
+          {
+            echo "Sakila sample database on [MySQL](https://www.mysql.com) ${DB_VERSION}."
+            echo
+            echo "Published image tags:"
+            echo
+            # shellcheck disable=SC2016  # literal backticks: Markdown code
+            echo "$TAGS" | sed '/^$/d; s/.*/- `&`/'
+            echo
+            echo "Image digest: \`${DIGEST}\`"
+            echo
+            echo "The image is signed with cosign and carries SLSA build provenance and an SPDX SBOM attestation."
+          } > notes.md
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Re-run: the rebuild may have a new digest, so refresh the body.
+            # gh release edit has no --generate-notes; call the same API.
+            echo "Release $TAG exists; updating it."
+            {
+              echo
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+                -f tag_name="$TAG" --jq .body
+            } >> notes.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$title" --notes-file notes.md --latest="$latest"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$title" --notes-file notes.md --generate-notes --latest="$latest"
+          fi
+          echo "GitHub Release ${TAG}: latest=${latest}"

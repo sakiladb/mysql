@@ -152,6 +152,8 @@ published no arm64 base images for those versions.
 Maintainers: releases are tag-driven. Pushing a semver tag `vN.x.y` builds and publishes that MySQL
 version — the version is derived from the tag, so there are no per-version branches. See
 [CLAUDE.md](./CLAUDE.md) for the full, repeatable procedure.
+Each release also creates its [GitHub Release](https://github.com/sakiladb/mysql/releases)
+automatically.
 
 ## Changelog
 

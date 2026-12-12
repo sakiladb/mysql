@@ -129,6 +129,13 @@ sole source of truth for what gets built — there are **no per-version branches
 - The tag produces the Docker tag **`{{label}}`** (`v8.0.1` → `8`), pushed to **both Docker Hub and
   GHCR**, and **cosign-signed**.
 
+A release also **creates the GitHub Release** for its tag: a separate `release` job (the only job
+with `contents: write`) runs after the build job succeeds. The body names the published image tags,
+the digest and the MySQL version, followed by GitHub's generated notes. It gets the "Latest" badge
+only when the image got the `latest` tag (`is_latest`), and passes `--latest=false` otherwise. A
+re-run updates the existing Release instead of failing. If the job fails the run goes red, but the
+image is already published: re-run the failed job.
+
 ### Attestations (provenance + SBOM)
 
 Beyond the cosign signature, each release attaches two supply-chain attestations to the published
